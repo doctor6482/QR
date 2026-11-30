@@ -399,6 +399,7 @@ async function login(code, name) {
   app.innerHTML = '<div class="panel"><div class="sub">확인하는 중…</div></div>';
   try {
     const r = await call('teacherLogin', code, name);
+    if (WHO && WHO !== name) forgetTeacherData();   // 다른 선생님으로 들어옴
     CODE = code; WHO = name; store.set(JSON.stringify({ code, name }));
     if (r.msg) MSG = r.msg;
     showActivities(r);
@@ -435,7 +436,7 @@ function showActivities(r) {
     <h2>앞으로의 인솔 일정</h2>
     <div id="upcoming"></div>
     <div class="sub">일정이 다르거나 빠져 있으면 관리자에게 알려 주세요. [열기]로 화면을 미리 볼 수 있고, 당일이 되면 위쪽에도 나와요.</div></div>`;
-  document.getElementById('out').onclick = () => { store.set(''); CODE = ''; WHO = ''; showLogin(); };
+  document.getElementById('out').onclick = () => { store.set(''); CODE = ''; WHO = ''; forgetTeacherData(); showLogin(); };
   const list = document.getElementById('list');
   const DOW = ['일','월','화','수','목','금','토'];
   const dLabel = d => { const x = new Date(d + 'T12:00:00'); return `${x.getMonth() + 1}월 ${x.getDate()}일 (${DOW[x.getDay()]})`; };
@@ -610,11 +611,20 @@ function initClassView(r, dLabel) {
 /* ---------- 3. 출석 보드 ---------- */
 const PREFETCH = {};    // 첫 화면에서 오늘·앞으로의 명단과 사진을 미리 받아 둠 → [열기]를 누르면 바로 뜸
 function prefetchRoster(sid) {
-  if (!PREFETCH[sid]) PREFETCH[sid] = photoReady.then(() => call('teacherRoster', CODE, WHO, sid, havePhotos())).then(R => {
+  const key = WHO + '|' + sid;   // 선생님마다 따로 (같은 활동이라도 맡은 반이 다름)
+  if (!PREFETCH[key]) PREFETCH[key] = photoReady.then(() => call('teacherRoster', CODE, WHO, sid, havePhotos())).then(R => {
     takePhotos(R.students);
     return R;
-  }).catch(() => { delete PREFETCH[sid]; return null; });
-  return PREFETCH[sid];
+  }).catch(() => { delete PREFETCH[key]; return null; });
+  return PREFETCH[key];
+}
+/* 다른 선생님으로 바꿀 때: 앞 선생님 것으로 미리 받아 둔 명단·반 현황을 모두 버림 */
+function forgetTeacherData() {
+  Object.keys(PREFETCH).forEach(k => delete PREFETCH[k]);
+  CVPRE = null;
+  if (cvTimer) { clearInterval(cvTimer); cvTimer = null; }
+  if (typeof pollTimer !== 'undefined' && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  ACT = null; ROSTER = null;
 }
 async function prefetchAll(sids) { for (const s of sids) { if (CODE) await prefetchRoster(s); } }
 
