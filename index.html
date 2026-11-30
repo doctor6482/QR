@@ -51,6 +51,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .cam .off{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;color:#fff;text-align:center;padding:20px}
 .result{border-radius:16px;padding:22px 18px;text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center}
 .result.ok{background:var(--ok-soft);color:var(--ok)}
+.result.wait{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:28px 12px}
+.spin{width:36px;height:36px;border:4px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 .result.ok.out{background:#e4e9fb;color:#2a47b3}   /* 해산 확인은 파란 계열 */
 @media (prefers-color-scheme: dark){.result.ok.out{background:#1d2444;color:#9db0ff}} .result.bad{background:var(--bad-soft);color:var(--bad)} .result.info{background:var(--warn-soft);color:var(--warn)}
 .result strong{font-size:1.4rem}
@@ -126,30 +129,42 @@ function meBox() {
 }
 
 /* ---------- 1. 처음 1회 등록 ---------- */
-function showRegister(msg) {
+function showRegister(msg, keep) {
   stopCamera();
+  keep = keep || {};
+  const needPhone = !!keep.needPhone;
   app.innerHTML = `<div class="panel">
-    <h1>처음 한 번만 등록해 주세요</h1>
-    <div class="sub">등록하면 다음부터는 이 페이지를 열고 선생님 QR만 비추면 출석돼요. 휴대폰 1대에 학생 1명만 등록할 수 있어요.</div>
+    <h1>${needPhone ? '본인 확인이 필요해요' : '처음 한 번만 등록해 주세요'}</h1>
+    <div class="sub">${needPhone
+      ? '이미 다른 앱(카카오톡, 휴대폰 카메라 등)에서 등록한 적이 있어요. 이 앱에서도 쓰려면 <b>내 휴대폰 번호 뒤 4자리</b>를 넣어 주세요.'
+      : '등록하면 다음부터는 선생님 QR만 비추면 출석돼요. 휴대폰 1대에 학생 1명만 등록할 수 있어요.'}</div>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
     <form id="f" style="display:flex;flex-direction:column;gap:10px">
       <div class="grid3">
-        <div class="field"><label class="label" for="sg">학년</label><input id="sg" inputmode="numeric" autocomplete="off" required></div>
-        <div class="field"><label class="label" for="sc">반</label><input id="sc" inputmode="numeric" autocomplete="off" required></div>
-        <div class="field"><label class="label" for="sn">번호</label><input id="sn" inputmode="numeric" autocomplete="off" required></div>
+        <div class="field"><label class="label" for="sg">학년</label><input id="sg" inputmode="numeric" autocomplete="off" required value="${esc(keep.g || '')}"></div>
+        <div class="field"><label class="label" for="sc">반</label><input id="sc" inputmode="numeric" autocomplete="off" required value="${esc(keep.c || '')}"></div>
+        <div class="field"><label class="label" for="sn">번호</label><input id="sn" inputmode="numeric" autocomplete="off" required value="${esc(keep.n || '')}"></div>
       </div>
-      <div class="field"><label class="label" for="snm">이름</label><input id="snm" autocomplete="off" required></div>
-      <button class="btn" id="go" type="submit">내 휴대폰으로 등록</button>
+      <div class="field"><label class="label" for="snm">이름</label><input id="snm" autocomplete="off" required value="${esc(keep.name || '')}"></div>
+      ${needPhone ? `<div class="field"><label class="label" for="sp4">내 휴대폰 번호 뒤 4자리</label><input id="sp4" inputmode="numeric" maxlength="4" autocomplete="off" required placeholder="예: 5617"></div>` : ''}
+      <button class="btn" id="go" type="submit">${needPhone ? '확인하고 등록' : '내 휴대폰으로 등록'}</button>
     </form></div>`;
+  if (needPhone) setTimeout(() => { const x = document.getElementById('sp4'); if (x) x.focus(); }, 50);
   document.getElementById('f').onsubmit = async e => {
     e.preventDefault();
     const go = document.getElementById('go'); go.disabled = true; go.textContent = '등록하는 중…';
+    const form = { g: val('sg'), c: val('sc'), n: val('sn'), name: val('snm') };
+    const p4 = needPhone ? val('sp4') : '';
     try {
-      await api('register', { g: val('sg'), c: val('sc'), n: val('sn'), name: val('snm'), dev: DEV });
+      await api('register', Object.assign({ dev: DEV, p4 }, form));
       ME = await api('whoami', { dev: DEV });
       if (PENDING) { const p = PENDING; PENDING = null; checkIn(p.a, p.t); }
       else showHome('등록이 끝났어요. 이제 선생님 QR을 비추면 출석돼요.');
-    } catch (err) { showRegister(err.message); }
+    } catch (err) {
+      const m = String(err.message || '');
+      if (m.startsWith('NEED_PHONE')) showRegister(m.split(':').slice(1).join(':'), Object.assign({ needPhone: true }, form));
+      else showRegister(m, Object.assign({ needPhone }, form));
+    }
   };
 }
 const val = id => document.getElementById(id).value;
@@ -262,10 +277,19 @@ async function startCamera() {
 /* ---------- 3. 출석 ---------- */
 async function checkIn(a, t) {
   stopCamera();
-  app.innerHTML = `<div class="panel">${ME ? meBox() : ''}<div class="sub">출석 처리 중…</div></div>`;
-  let r;
-  try { r = await api('checkin', { a, t, dev: DEV }); }
-  catch (e) {
+  app.innerHTML = `<div class="panel">${ME ? meBox() : ''}<div class="result wait" role="status"><div class="spin" aria-hidden="true"></div><strong>출석 처리 중…</strong><div class="s" id="waitmsg">잠깐만 기다려 주세요. 다시 찍지 않아도 돼요.</div></div></div>`;
+  let r, lastErr;
+  // 여러 학생이 한꺼번에 찍으면 서버가 잠깐 바쁠 수 있어서 자동으로 다시 시도 (같은 출석이 두 번 기록되지는 않음)
+  for (let k = 0; k < 4 && !r; k++) {
+    try { r = await api('checkin', { a, t, dev: DEV }); }
+    catch (e) {
+      lastErr = e;
+      const w = document.getElementById('waitmsg'); if (w) w.textContent = '사람이 많아 조금 늦어지고 있어요. 자동으로 다시 보내는 중… (' + (k + 1) + '/3)';
+      await new Promise(res => setTimeout(res, 700 + k * 900));
+    }
+  }
+  if (!r) {
+    const e = lastErr || new Error('처리하지 못했어요.');
     app.innerHTML = `<div class="panel"><div class="err">${esc(e.message)}</div><button class="btn" id="again" type="button">QR 다시 찍기</button></div>`;
     document.getElementById('again').onclick = () => showHome();
     return;

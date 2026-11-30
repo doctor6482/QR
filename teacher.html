@@ -167,6 +167,16 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
 .roster li.pick.on{background:var(--accent-soft, #e3f2ec)}
 .roster li.pick .ck{width:30px;height:30px;border:2px solid var(--line);border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:#fff;background:var(--surface)}
 .roster li.pick.on .ck{background:var(--accent);border-color:var(--accent)}
+.recent:empty{display:none}
+.recent{margin-top:10px}
+.rlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin-top:4px}
+.ritem{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:5px 8px;background:var(--surface)}
+.ritem .ph{width:36px;height:48px;font-size:.9rem}
+.ritem b{display:block;font-size:.95rem}
+.ritem small{color:var(--muted);font-family:var(--f-mono);font-size:.75rem}
+.ritem.new{border-color:var(--accent);background:var(--accent-soft, #e3f2ec);animation:rpulse 1.2s ease-out 2}
+@keyframes rpulse{0%{box-shadow:0 0 0 0 rgba(15,107,85,.45)}100%{box-shadow:0 0 0 10px rgba(15,107,85,0)}}
+@media (prefers-reduced-motion: reduce){.ritem.new{animation:none}}
 .acttag{display:inline-block;font-size:.75rem;padding:1px 7px;border-radius:6px;background:var(--bg);color:var(--muted);border:1px solid var(--line);vertical-align:middle}
 .tag.warn{display:inline-block;font-size:.75rem;padding:1px 6px;border-radius:6px;background:var(--warn-soft);color:var(--warn)}
 .qroff{display:flex;flex-direction:column;align-items:stretch;gap:8px;text-align:center}
@@ -232,6 +242,7 @@ let NOTES = {}, noteOpen = null, clsFilter = 'all';
 let SEEN = new Set(), liveId = null, qrOn = false, undoAsk = null;   // qrOn: [QR 만들기]를 눌러야 QR이 보임
 /* 집결(아침에 모일 때) / 해산(끝나고 집에 갈 때) — 두 번 확인 */
 let PHASE = '집결', LOGS = { 집결: {}, 해산: {} }, TOKENS = { 집결: '', 해산: '' };
+let RECENT = [];   // 방금 찍은 학생들 (여러 명이 한꺼번에 찍어도 모두 보이게)
 let BULK = false, BULKSEL = new Set();   // 수동 체크
 const phaseKey = () => 'qr_att_phase_' + (ACT ? ACT.sid : '');
 function savePhase() { try { localStorage.setItem(phaseKey(), PHASE); } catch (e) {} }
@@ -624,14 +635,14 @@ async function openActivity(id) {
     ROSTER = R;
     takePhotos(ROSTER.students);
     ACT = ROSTER.activity; LOG = {}; lastSeen = null; openMsg = null; listMode = 'absent';
-    SEEN = new Set(); liveId = null; qrOn = false; undoAsk = null; TOKEN = '';
+    SEEN = new Set(); liveId = null; qrOn = false; undoAsk = null; TOKEN = ''; RECENT = [];
     LOGS = { 집결: {}, 해산: {} }; TOKENS = { 집결: '', 해산: '' }; BULK = false; BULKSEL = new Set(); PHASE = loadPhase();
     if (ROSTER.msg) MSG = ROSTER.msg;
     NOTES = ROSTER.notes || {}; noteOpen = null;
     clsFilter = ACT.classes.length > 1 && !ACT.apply ? ACT.classes[0] : 'all';   // 2개 반 이상이면 반별로 (신청자 활동은 전체부터)
     renderBoard();
     await poll(true);
-    pollTimer = setInterval(() => poll(false), 3000);
+    pollTimer = setInterval(() => poll(false), 2000);   // 2초마다 (서버 캐시 덕분에 가벼움)
     tickTimer = setInterval(tick, 1000);
     keepAwake();
     loadPhotos(ACT.sid);
@@ -701,6 +712,7 @@ function renderBoard() {
         <div class="who" id="liveWho">아직 없음</div>
         <div class="when" id="liveWhen">사진과 얼굴을 비교하고 이름을 불러 확인하세요.</div></div>
     </div>
+    <div class="recent" id="recent" aria-live="polite"></div>
   </div>
   <div class="panel">
     <div class="row">
@@ -737,7 +749,7 @@ function setPhase(ph) {
   PHASE = ph; savePhase();
   LOG = LOGS[PHASE]; TOKEN = TOKENS[PHASE];
   qrOn = false; listMode = 'absent'; openMsg = null; noteOpen = null; undoAsk = null; BULK = false; BULKSEL = new Set();
-  liveId = null;
+  liveId = null; RECENT = [];
   renderBoard();
   window.scrollTo(0, 0);
 }
@@ -803,16 +815,21 @@ function applyStatus(st, first) {
   const changed = sig(st.log) !== sig(LOGS['집결']) || sig(st.logOut) !== sig(LOGS['해산']);
   LOGS = { 집결: st.log || {}, 해산: st.logOut || {} };
   const cur = LOGS[PHASE];
-  const newest = Object.entries(cur).sort((a, b) => b[1].time - a[1].time)[0];
   LOG = cur;
-  const key = newest ? PHASE + newest[0] + '@' + newest[1].time : null;
-  if (newest && !SEEN.has(key)) {   // 새로 출석한 학생만 크게 보여 줌 (취소로 앞사람이 다시 최신이 돼도 다시 띄우지 않음)
-    lastSeen = key;
+  // 이번에 새로 들어온 학생 전부 (여러 명이 동시에 찍어도 빠짐없이)
+  const fresh = Object.entries(cur).filter(([id, r]) => !SEEN.has(PHASE + id + '@' + r.time)).sort((a, b) => a[1].time - b[1].time);
+  if (first) RECENT = Object.entries(cur).sort((a, b) => b[1].time - a[1].time).slice(0, 6).map(([id, r]) => ({ id, time: r.time, isNew: false }));
+  else { RECENT.forEach(x => { x.isNew = false; }); fresh.forEach(([id, r]) => RECENT.unshift({ id, time: r.time, isNew: true })); }
+  RECENT = RECENT.filter(x => cur[x.id]).slice(0, 6);   // 취소된 학생은 뺌
+  const newest = fresh.length ? fresh[fresh.length - 1] : (first ? Object.entries(cur).sort((a, b) => b[1].time - a[1].time)[0] : null);
+  if (newest) {   // 새로 출석한 학생만 크게 보여 줌 (취소로 앞사람이 다시 최신이 돼도 다시 띄우지 않음)
+    lastSeen = PHASE + newest[0] + '@' + newest[1].time;
     const s = ROSTER.students.find(x => x.id === newest[0]);
     if (s) showLive(s, newest[1], !first);
   }
   ['집결', '해산'].forEach(p => Object.keys(LOGS[p]).forEach(id => SEEN.add(p + id + '@' + LOGS[p][id].time)));
   if (liveId && !LOG[liveId]) clearLive();   // 방금 보여 준 학생의 출석을 취소함
+  renderRecent();
   // 다른 선생님(예: 담임)이 적은 특이사항도 바로 반영
   const notesChanged = st.notes && JSON.stringify(st.notes) !== JSON.stringify(NOTES);
   if (st.notes) NOTES = st.notes;
@@ -830,6 +847,16 @@ function showLive(s, rec, flash) {
   liveId = s.id;
   document.getElementById('liveWho').textContent = s.grade + '학년 ' + s.cls + '반 ' + s.name;
   document.getElementById('liveWhen').innerHTML = `<div>${esc(hhmm(rec.time))}</div><div>${rec.how === 'qr' ? 'QR로 ' + PHASE + ' 확인' : '선생님 직접 처리'}</div>`;
+}
+
+/* 방금 찍은 학생 띠: 최근 6명 (새로 들어온 학생은 반짝) */
+function renderRecent() {
+  const box = document.getElementById('recent');
+  if (!box) return;
+  const list = RECENT.map(x => ({ x, s: ROSTER.students.find(st => st.id === x.id) })).filter(o => o.s);
+  if (list.length < 2) { box.innerHTML = ''; return; }   // 한 명뿐이면 위 큰 칸으로 충분
+  box.innerHTML = `<div class="label">방금 ${PHASE} 확인된 학생 (최근 ${list.length}명)</div><div class="rlist">` +
+    list.map(({ x, s }) => `<div class="ritem${x.isNew ? ' new' : ''}">${photoHtml(s)}<div><b>${esc(s.name)}</b><small>${s.cls}반 · ${hm(x.time)}</small></div></div>`).join('') + '</div>';
 }
 
 function clearLive() {
