@@ -158,7 +158,7 @@ function showRegister(msg, keep) {
     try {
       await api('register', Object.assign({ dev: DEV, p4 }, form));
       ME = await api('whoami', { dev: DEV });
-      if (PENDING) { const p = PENDING; PENDING = null; checkIn(p.a, p.t); }
+      if (PENDING) { const p = PENDING; PENDING = null; checkIn(p.a, p.t, p.pass); }
       else showHome('등록이 끝났어요. 이제 선생님 QR을 비추면 출석돼요.');
     } catch (err) {
       const m = String(err.message || '');
@@ -275,13 +275,13 @@ async function startCamera() {
 }
 
 /* ---------- 3. 출석 ---------- */
-async function checkIn(a, t) {
+async function checkIn(a, t, pass) {
   stopCamera();
   app.innerHTML = `<div class="panel">${ME ? meBox() : ''}<div class="result wait" role="status"><div class="spin" aria-hidden="true"></div><strong>출석 처리 중…</strong><div class="s" id="waitmsg">잠깐만 기다려 주세요. 다시 찍지 않아도 돼요.</div></div></div>`;
   let r, lastErr;
   // 여러 학생이 한꺼번에 찍으면 서버가 잠깐 바쁠 수 있어서 자동으로 다시 시도 (같은 출석이 두 번 기록되지는 않음)
   for (let k = 0; k < 4 && !r; k++) {
-    try { r = await api('checkin', { a, t, dev: DEV }); }
+    try { r = await api('checkin', { a, t, dev: DEV, pass: pass || '' }); }
     catch (e) {
       lastErr = e;
       const w = document.getElementById('waitmsg'); if (w) w.textContent = '사람이 많아 조금 늦어지고 있어요. 자동으로 다시 보내는 중… (' + (k + 1) + '/3)';
@@ -294,7 +294,7 @@ async function checkIn(a, t) {
     document.getElementById('again').onclick = () => showHome();
     return;
   }
-  if (r.k === 'reg') { PENDING = { a, t }; showRegister('먼저 이 휴대폰을 등록해 주세요. 등록하면 바로 출석돼요.'); return; }
+  if (r.k === 'reg') { PENDING = { a, t }; holdPending(); showRegister('먼저 이 휴대폰을 등록해 주세요. 등록하면 바로 출석돼요.'); return; }
   app.innerHTML = `<div class="panel">
     <div class="result ${r.k}${/해산/.test(r.t || '') ? ' out' : ''}" role="status">
       <strong>${r.k === 'ok' ? '✓ ' : r.k === 'bad' ? '✕ ' : ''}${esc(r.t)}</strong>
@@ -326,6 +326,14 @@ document.addEventListener('visibilitychange', () => {
   else { const w = document.getElementById('camwrap'); if (w && !w.hidden && !STREAM && ME) startCamera(); }   // 켜 둔 상태였을 때만 다시 켬
 });
 
+/* 처음 등록하는 학생: QR을 찍은 순간 서버에서 3분짜리 통과증을 받아 둠.
+   이름을 입력하는 동안 선생님 QR이 바뀌어도 등록 뒤 바로 출석됨 */
+function holdPending() {
+  const p = PENDING;
+  if (!p || p.pass) return;
+  api('hold', { a: p.a, t: p.t, dev: DEV }).then(r => { if (r && r.pass) p.pass = r.pass; }).catch(() => {});
+}
+
 /* ---------- 시작 ---------- */
 (async function start() {
   if (!DEV) {
@@ -334,7 +342,7 @@ document.addEventListener('visibilitychange', () => {
   }
   try { ME = await api('whoami', { dev: DEV }); }
   catch (e) { app.innerHTML = `<div class="panel"><div class="err">${esc(e.message)}</div><button class="btn" type="button" onclick="location.reload()">다시 시도</button></div>`; return; }
-  if (!ME) { showRegister(PENDING ? '처음이라 등록이 필요해요. 등록하면 바로 출석돼요.' : ''); return; }
+  if (!ME) { if (PENDING) holdPending(); showRegister(PENDING ? '처음이라 등록이 필요해요. 등록하면 바로 출석돼요.' : ''); return; }
   if (PENDING) { const p = PENDING; PENDING = null; checkIn(p.a, p.t); }
   else showHome();
 })();
